@@ -102,6 +102,19 @@ impl NvdecLibrary {
         })
     }
 
+    /// Runs the discarded first-call 2D-copy warm-up on `context`.
+    ///
+    /// The first `cuMemcpy2DAsync_v2` call in a process has been observed to
+    /// fail with CUDA_ERROR_INVALID_VALUE on some driver branches; callers
+    /// invoke this once at library load. Remove when the first call succeeds
+    /// (criterion: decode works without the warm-up).
+    pub fn warm_up(&self, context: *mut c_void) -> crate::Result<()> {
+        let _guard = unsafe { self.cuda.push_context(context)? };
+        unsafe { self.cuda.warm_up_copy2d() }.map_err(|rc| {
+            crate::Error::NvdecUnavailable(format!("warm-up 2D copy failed: CUresult {rc}"))
+        })
+    }
+
     /// Probe H.264 4:2:0 8-bit decode support for extents up to `width`x`height`.
     ///
     /// # Safety

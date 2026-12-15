@@ -159,6 +159,24 @@ impl CudaDriver {
         unsafe { self.stream_synchronize(std::ptr::null_mut()) }
     }
 
+    /// Performs one discarded small device-to-device 2D copy.
+    ///
+    /// The first `cuMemcpy2DAsync_v2` call in a process has been observed to
+    /// fail with CUDA_ERROR_INVALID_VALUE on some driver branches even with
+    /// valid parameters; callers run this warm-up once at library load and
+    /// ignore the result. Remove when the first call succeeds (criterion:
+    /// decode works without the warm-up).
+    pub(crate) fn warm_up_copy2d(&self) -> std::result::Result<(), c_int> {
+        unsafe {
+            let (src, _) = self.alloc_pitch(64, 64)?;
+            let (dst, _) = self.alloc_pitch(64, 64)?;
+            let result = self.memcpy_2d_d2d_async(src, 64, dst, 64, 64, 64, std::ptr::null_mut());
+            let _ = self.free(src);
+            let _ = self.free(dst);
+            result
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn memcpy_2d_d2d_async(
         &self,
