@@ -1,3 +1,4 @@
+mod annexb;
 pub mod error;
 pub mod flac;
 pub mod isom;

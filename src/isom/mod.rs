@@ -1,6 +1,8 @@
 mod boxes;
+mod demux;
 
 pub use boxes::*;
+pub use demux::{demux_h264_progressive_mp4, DemuxedSample, DemuxedVideoTrack};
 
 use crate::error::{Error, Result};
 
@@ -31,6 +33,7 @@ pub const COLR: [u8; 4] = *b"colr";
 pub const FLAC: [u8; 4] = *b"fLaC";
 pub const DFLA: [u8; 4] = *b"dfLa";
 pub const STTS: [u8; 4] = *b"stts";
+pub const CTOS: [u8; 4] = *b"ctts";
 pub const STSS: [u8; 4] = *b"stss";
 pub const STSC: [u8; 4] = *b"stsc";
 pub const STSZ: [u8; 4] = *b"stsz";
@@ -85,6 +88,7 @@ pub enum IsomBox {
     FlacSampleEntry(FlacSampleEntryBox),
     FlacSpecific(FlacSpecificBox),
     TimeToSample(TimeToSampleBox),
+    CompositionOffset(CompositionOffsetBox),
     SyncSample(SyncSampleBox),
     SampleToChunk(SampleToChunkBox),
     SampleSize(SampleSizeBox),
@@ -118,6 +122,7 @@ impl IsomBox {
             Self::FlacSampleEntry(_) => FLAC,
             Self::FlacSpecific(_) => DFLA,
             Self::TimeToSample(_) => STTS,
+            Self::CompositionOffset(_) => CTOS,
             Self::SyncSample(_) => STSS,
             Self::SampleToChunk(_) => STSC,
             Self::SampleSize(_) => STSZ,
@@ -147,6 +152,7 @@ impl IsomBox {
             Self::FlacSampleEntry(b) => b.payload_size(),
             Self::FlacSpecific(b) => b.payload_size(),
             Self::TimeToSample(b) => b.payload_size(),
+            Self::CompositionOffset(b) => b.payload_size(),
             Self::SyncSample(b) => b.payload_size(),
             Self::SampleToChunk(b) => b.payload_size(),
             Self::SampleSize(b) => b.payload_size(),
@@ -188,6 +194,7 @@ impl IsomBox {
             Self::FlacSampleEntry(b) => b.write_payload(out),
             Self::FlacSpecific(b) => b.write_payload(out),
             Self::TimeToSample(b) => b.write_payload(out),
+            Self::CompositionOffset(b) => b.write_payload(out),
             Self::SyncSample(b) => b.write_payload(out),
             Self::SampleToChunk(b) => b.write_payload(out),
             Self::SampleSize(b) => b.write_payload(out),
@@ -254,6 +261,7 @@ impl IsomBox {
             FLAC => Self::FlacSampleEntry(FlacSampleEntryBox::read_payload(payload)?),
             DFLA => Self::FlacSpecific(FlacSpecificBox::read_payload(payload)?),
             STTS => Self::TimeToSample(TimeToSampleBox::read_payload(payload)?),
+            CTOS => Self::CompositionOffset(CompositionOffsetBox::read_payload(payload)?),
             STSS => Self::SyncSample(SyncSampleBox::read_payload(payload)?),
             STSC => Self::SampleToChunk(SampleToChunkBox::read_payload(payload)?),
             STSZ => Self::SampleSize(SampleSizeBox::read_payload(payload)?),

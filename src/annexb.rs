@@ -71,6 +71,49 @@ pub fn extract_sps_pps(annexb: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     Ok((sps, pps))
 }
 
+/// Convert one length-size-prefixed AVCC sample into an Annex-B access unit.
+/// Each length-prefixed NALU becomes a start-code-prefixed NALU; parameter sets
+/// must be prepended by the caller when required.
+pub fn avcc_sample_to_annexb(avcc: &[u8], length_size: usize) -> Result<Vec<u8>> {
+    if !(1..=4).contains(&length_size) {
+        return Err(Error::InvalidBitstream(format!(
+            "AVCC length size {length_size} outside 1..=4"
+        )));
+    }
+    let start_code: &[u8] = &[0, 0, 0, 1];
+    let mut out = Vec::with_capacity(avcc.len() + 4 * start_code.len());
+    let mut rest = avcc;
+    while !rest.is_empty() {
+        if rest.len() < length_size {
+            return Err(Error::InvalidBitstream(
+                "truncated AVCC NALU length prefix".to_owned(),
+            ));
+        }
+        let mut length = 0usize;
+        for &byte in &rest[..length_size] {
+            length = (length << 8) | usize::from(byte);
+        }
+        rest = &rest[length_size..];
+        if length > rest.len() {
+            return Err(Error::InvalidBitstream(
+                "AVCC NALU length exceeds sample payload".to_owned(),
+            ));
+        }
+        if length == 0 {
+            return Err(Error::InvalidBitstream("zero-length AVCC NALU".to_owned()));
+        }
+        out.extend_from_slice(start_code);
+        out.extend_from_slice(&rest[..length]);
+        rest = &rest[length..];
+    }
+    if out.is_empty() {
+        return Err(Error::InvalidBitstream(
+            "AVCC sample contained no NALUs".to_owned(),
+        ));
+    }
+    Ok(out)
+}
+
 /// Convert an Annex-B H.264 access unit into 4-byte length-prefixed AVCC format,
 /// stripping redundant inline SPS/PPS/AUD NALUs.
 pub fn annexb_to_avcc(annexb: &[u8]) -> Result<Vec<u8>> {

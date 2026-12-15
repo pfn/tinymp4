@@ -46,6 +46,10 @@ impl<'a> Cursor<'a> {
         Ok(u32::from_be_bytes(self.take(4)?.try_into().unwrap()))
     }
 
+    fn read_i32(&mut self) -> Result<i32> {
+        Ok(i32::from_be_bytes(self.take(4)?.try_into().unwrap()))
+    }
+
     fn read_u64(&mut self) -> Result<u64> {
         Ok(u64::from_be_bytes(self.take(8)?.try_into().unwrap()))
     }
@@ -931,6 +935,54 @@ impl TimeToSampleBox {
             });
         }
         Ok(Self { entries })
+    }
+}
+
+/// Composition offsets (`ctts`): signed presentation offset per sample, in media
+/// timescale units. Version 0 stores unsigned offsets; version 1 stores signed
+/// offsets, normalized here to `i64`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompositionOffsetBox {
+    pub offsets: Vec<i64>,
+}
+
+impl CompositionOffsetBox {
+    pub fn payload_size(&self) -> u64 {
+        8 + (self.offsets.len() as u64) * 4
+    }
+
+    pub fn write_payload(&self, out: &mut Vec<u8>) {
+        let signed = self.offsets.iter().any(|&offset| offset < 0);
+        debug_assert!(self.offsets.iter().all(|&offset| i32::try_from(offset).is_ok()));
+        let version = u8::from(signed);
+        write_fullbox_header(version, 0, out);
+        out.extend_from_slice(&(self.offsets.len() as u32).to_be_bytes());
+        for &offset in &self.offsets {
+            // Two's-complement bytes round-trip every in-range value; version 0
+            // writers reuse the same encoding for the unsigned range they stored.
+            out.extend_from_slice(&(offset as u32).to_be_bytes());
+        }
+    }
+
+    pub fn read_payload(data: &[u8]) -> Result<Self> {
+        let mut c = Cursor::new(data);
+        let (version, _) = c.read_fullbox()?;
+        let count = c.read_u32()? as usize;
+        let mut offsets = Vec::with_capacity(count);
+        match version {
+            0 => {
+                for _ in 0..count {
+                    offsets.push(i64::from(c.read_u32()?));
+                }
+            }
+            1 => {
+                for _ in 0..count {
+                    offsets.push(i64::from(c.read_i32()?));
+                }
+            }
+            v => return Err(Error::Isom(format!("unsupported ctts version {v}"))),
+        }
+        Ok(Self { offsets })
     }
 }
 

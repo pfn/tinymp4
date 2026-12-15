@@ -1,4 +1,4 @@
-mod annexb;
+use crate::annexb;
 mod cuda;
 mod sys;
 
