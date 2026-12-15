@@ -5,6 +5,7 @@ use libloading::Library;
 use crate::error::{Error, Result};
 
 const CUDA_SUCCESS: c_int = 0;
+const CU_MEMORYTYPE_HOST: c_uint = 1;
 const CU_MEMORYTYPE_DEVICE: c_uint = 2;
 
 #[repr(C)]
@@ -118,6 +119,44 @@ impl CudaDriver {
     pub(crate) unsafe fn free(&self, ptr: u64) -> std::result::Result<(), c_int> {
         let rc = unsafe { (self.mem_free)(ptr) };
         if rc != CUDA_SUCCESS { Err(rc) } else { Ok(()) }
+    }
+
+    /// Copy a device-resident image row-major into a host buffer, honoring the
+    /// device pitch and packing the host rows contiguously.
+    pub(crate) unsafe fn memcpy_2d_d2h_sync(
+        &self,
+        src_device: u64,
+        src_pitch: usize,
+        width_bytes: usize,
+        height: usize,
+        dst_host: &mut [u8],
+    ) -> std::result::Result<(), c_int> {
+        if width_bytes * height > dst_host.len() {
+            return Err(-1);
+        }
+        let mut copy = CudaMemcpy2D {
+            src_x_in_bytes: 0,
+            src_y: 0,
+            src_memory_type: CU_MEMORYTYPE_DEVICE,
+            src_host: std::ptr::null(),
+            src_device,
+            src_array: std::ptr::null_mut(),
+            src_pitch,
+            dst_x_in_bytes: 0,
+            dst_y: 0,
+            dst_memory_type: CU_MEMORYTYPE_HOST,
+            dst_host: dst_host.as_mut_ptr().cast(),
+            dst_device: 0,
+            dst_array: std::ptr::null_mut(),
+            dst_pitch: width_bytes,
+            width_in_bytes: width_bytes,
+            height,
+        };
+        let rc = unsafe { (self.memcpy_2d_async)(&mut copy, std::ptr::null_mut()) };
+        if rc != CUDA_SUCCESS {
+            return Err(rc);
+        }
+        unsafe { self.stream_synchronize(std::ptr::null_mut()) }
     }
 
     #[allow(clippy::too_many_arguments)]

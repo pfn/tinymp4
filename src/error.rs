@@ -24,6 +24,10 @@ pub enum Error {
     #[cfg(feature = "nvenc")]
     #[error("nvenc encoding failed (drained={drained}): {message}")]
     NvencEncode { drained: bool, message: String },
+
+    #[cfg(feature = "nvdec")]
+    #[error("nvdec unavailable: {0}")]
+    NvdecUnavailable(String),
 }
 
 impl Error {

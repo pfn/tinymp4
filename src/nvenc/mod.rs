@@ -1,14 +1,13 @@
-use crate::annexb;
-mod cuda;
 mod sys;
 
 use std::ffi::c_void;
 
 use libloading::Library;
 
+use crate::annexb;
+use crate::cuda::CudaDriver;
 use crate::error::{Error, Result};
 use crate::mux::{EncodedH264Clip, EncodedVideoFrame};
-use cuda::CudaDriver;
 use sys::*;
 
 /// Capabilities probed from an NVENC H.264 + NV12 device.

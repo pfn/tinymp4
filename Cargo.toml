@@ -13,6 +13,7 @@ categories = ["multimedia::encoding", "multimedia::video", "multimedia::audio"]
 
 [features]
 default = ["nvenc"]
+nvdec = ["dep:libloading"]
 nvenc = ["dep:libloading"]
 
 [dependencies]
