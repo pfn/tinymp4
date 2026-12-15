@@ -65,12 +65,16 @@ impl NvdecLibrary {
 
         #[cfg(target_os = "windows")]
         let lib_name = "nvcuvid64.dll";
+        // Desktop driver branches install `libnvidia-decode.so.1`; data-center
+        // branches install the same ABI as `libnvcuvid.so.1`.
         #[cfg(not(target_os = "windows"))]
-        let lib_name = "libnvidia-decode.so.1";
-
-        let lib = unsafe { Library::new(lib_name) }.map_err(|e| {
+        let lib = unsafe { Library::new("libnvidia-decode.so.1") }
+            .or_else(|_| unsafe { Library::new("libnvcuvid.so.1") });
+        #[cfg(target_os = "windows")]
+        let lib = unsafe { Library::new(lib_name) };
+        let lib = lib.map_err(|e| {
             Error::NvdecUnavailable(format!(
-                "failed to load {lib_name} (ensure an NVDEC-capable GPU and, in containers, NVIDIA 'video' capability): {e}"
+                "failed to load libnvidia-decode.so.1 / libnvcuvid.so.1 (ensure an NVDEC-capable GPU and, in containers, NVIDIA 'video' capability): {e}"
             ))
         })?;
 
@@ -146,8 +150,14 @@ impl NvdecLibrary {
 struct SessionState {
     library: *const NvdecLibrary,
     context: *mut c_void,
+    /// Display dimensions: the `display_area` crop when the stream signals one,
+    /// otherwise the coded dimensions.
     width: u32,
     height: u32,
+    /// Macroblock-aligned decode surface dimensions; the chroma plane of a
+    /// mapped NV12 frame starts at `pitch * surface_height`.
+    surface_width: u32,
+    surface_height: u32,
     decoder: *mut c_void,
     keyframes: BTreeMap<i32, bool>,
     display_queue: VecDeque<CUVIDPARSERDISPINFO>,
@@ -189,6 +199,8 @@ impl<'a> DecoderSession<'a> {
             context,
             width: 0,
             height: 0,
+            surface_width: 0,
+            surface_height: 0,
             decoder: std::ptr::null_mut(),
             keyframes: BTreeMap::new(),
             display_queue: VecDeque::new(),
@@ -264,6 +276,7 @@ impl<'a> DecoderSession<'a> {
                 "display callback arrived before a sequence header".to_owned(),
             ));
         }
+        let (surface_width, surface_height) = (state.surface_width, state.surface_height);
         let keyframe = state.keyframes.remove(&disp.picture_index).unwrap_or(false);
         let _guard = unsafe { self.library.cuda.push_context(state.context)? };
         let mut device_ptr = 0u64;
@@ -291,16 +304,33 @@ impl<'a> DecoderSession<'a> {
             )));
         }
         let width_bytes = width as usize;
-        let rows = height as usize + height as usize / 2;
-        let mut nv12 = vec![0u8; width_bytes * rows];
+        let chroma_rows = height as usize / 2;
+        let mut nv12 = vec![0u8; width_bytes * (height as usize + chroma_rows)];
         let copied = unsafe {
-            self.library
-                .cuda
-                .memcpy_2d_d2h_sync(device_ptr, pitch as usize, width_bytes, rows, &mut nv12)
+            self.library.cuda.memcpy_2d_d2h_sync(
+                device_ptr,
+                pitch as usize,
+                width_bytes,
+                height as usize,
+                &mut nv12[..width_bytes * height as usize],
+            )
+        };
+        let chroma_copied = if copied.is_ok() {
+            unsafe {
+                self.library.cuda.memcpy_2d_d2h_sync(
+                    device_ptr + (pitch as u64) * u64::from(surface_height),
+                    pitch as usize,
+                    width_bytes,
+                    chroma_rows,
+                    &mut nv12[width_bytes * height as usize..],
+                )
+            }
+        } else {
+            copied
         };
         let unmap_rc =
             unsafe { (self.library.unmap_frame)(state.decoder, device_ptr) };
-        if let Err(code) = copied {
+        if let Err(code) = chroma_copied {
             state.fail(format!("NV12 D2H copy failed with CUresult {code}"));
             return Err(Error::NvdecUnavailable(format!(
                 "NV12 D2H copy failed with CUresult {code}"
@@ -429,8 +459,21 @@ unsafe extern "system" fn sequence_callback(user_data: *mut c_void, format: *mut
         return 0;
     }
     state.decoder = decoder;
-    state.width = format.coded_width;
-    state.height = format.coded_height;
+    state.surface_width = format.coded_width;
+    state.surface_height = format.coded_height;
+    let (left, top, right, bottom) = (
+        format.display_area.left,
+        format.display_area.top,
+        format.display_area.right,
+        format.display_area.bottom,
+    );
+    if right > left && bottom > top {
+        state.width = (right - left) as u32;
+        state.height = (bottom - top) as u32;
+    } else {
+        state.width = format.coded_width;
+        state.height = format.coded_height;
+    }
     1
 }
 
@@ -445,6 +488,10 @@ unsafe extern "system" fn decode_callback(user_data: *mut c_void, pic_params: *m
     state
         .keyframes
         .insert(params.curr_pic_idx, params.intra_pic_flag != 0);
+    // The decode surface is macroblock-aligned; the chroma plane of a mapped
+    // NV12 frame sits after the aligned luma plane, not after the display rows.
+    state.surface_width = (params.pic_width_in_mbs.max(0) as u32) * 16;
+    state.surface_height = (params.frame_height_in_mbs.max(0) as u32) * 16;
     let _guard = match unsafe { library.cuda.push_context(state.context) } {
         Ok(guard) => guard,
         Err(error) => {
