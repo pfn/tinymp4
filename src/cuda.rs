@@ -57,14 +57,14 @@ impl CudaDriver {
         let lib_name = "libcuda.so.1";
 
         let library = unsafe { Library::new(lib_name) }.map_err(|e| {
-            Error::NvencUnavailable(format!("failed to load CUDA driver {lib_name}: {e}"))
+            Error::CudaUnavailable(format!("failed to load CUDA driver {lib_name}: {e}"))
         })?;
 
         macro_rules! load_sym {
             ($name:literal, $ty:ty) => {{
                 let sym = unsafe { library.get::<$ty>(concat!($name, "\0").as_bytes()) }.map_err(
                     |e| {
-                        Error::NvencUnavailable(format!(
+                        Error::CudaUnavailable(format!(
                             "CUDA driver missing symbol {}: {e}",
                             $name
                         ))
@@ -95,7 +95,7 @@ impl CudaDriver {
     pub(crate) unsafe fn push_context(&self, ctx: *mut c_void) -> Result<ContextGuard<'_>> {
         let rc = unsafe { (self.ctx_push)(ctx) };
         if rc != CUDA_SUCCESS {
-            return Err(Error::NvencSessionOpen(format!(
+            return Err(Error::CudaUnavailable(format!(
                 "cuCtxPushCurrent_v2 failed with CUresult {rc}"
             )));
         }

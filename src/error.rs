@@ -13,6 +13,9 @@ pub enum Error {
     #[error("isom error: {0}")]
     Isom(String),
 
+    #[error("cuda driver unavailable: {0}")]
+    CudaUnavailable(String),
+
     #[cfg(feature = "nvenc")]
     #[error("nvenc unavailable: {0}")]
     NvencUnavailable(String),
