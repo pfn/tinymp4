@@ -154,9 +154,8 @@ struct SessionState {
     /// otherwise the coded dimensions.
     width: u32,
     height: u32,
-    /// Macroblock-aligned decode surface dimensions; the chroma plane of a
-    /// mapped NV12 frame starts at `pitch * surface_height`.
-    surface_width: u32,
+    /// Macroblock-aligned decode surface height; the chroma plane of a mapped
+    /// NV12 frame starts at `pitch * surface_height`.
     surface_height: u32,
     decoder: *mut c_void,
     keyframes: BTreeMap<i32, bool>,
@@ -199,7 +198,6 @@ impl<'a> DecoderSession<'a> {
             context,
             width: 0,
             height: 0,
-            surface_width: 0,
             surface_height: 0,
             decoder: std::ptr::null_mut(),
             keyframes: BTreeMap::new(),
@@ -276,7 +274,7 @@ impl<'a> DecoderSession<'a> {
                 "display callback arrived before a sequence header".to_owned(),
             ));
         }
-        let (surface_width, surface_height) = (state.surface_width, state.surface_height);
+        let surface_height = state.surface_height;
         let keyframe = state.keyframes.remove(&disp.picture_index).unwrap_or(false);
         let _guard = unsafe { self.library.cuda.push_context(state.context)? };
         let mut device_ptr = 0u64;
@@ -459,7 +457,6 @@ unsafe extern "system" fn sequence_callback(user_data: *mut c_void, format: *mut
         return 0;
     }
     state.decoder = decoder;
-    state.surface_width = format.coded_width;
     state.surface_height = format.coded_height;
     let (left, top, right, bottom) = (
         format.display_area.left,
@@ -490,7 +487,6 @@ unsafe extern "system" fn decode_callback(user_data: *mut c_void, pic_params: *m
         .insert(params.curr_pic_idx, params.intra_pic_flag != 0);
     // The decode surface is macroblock-aligned; the chroma plane of a mapped
     // NV12 frame sits after the aligned luma plane, not after the display rows.
-    state.surface_width = (params.pic_width_in_mbs.max(0) as u32) * 16;
     state.surface_height = (params.frame_height_in_mbs.max(0) as u32) * 16;
     let _guard = match unsafe { library.cuda.push_context(state.context) } {
         Ok(guard) => guard,
