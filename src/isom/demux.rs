@@ -126,9 +126,17 @@ pub fn demux_h264_progressive_mp4(data: &[u8]) -> Result<DemuxedVideoTrack> {
     let composition: Option<&CompositionOffsetBox> =
         find_stbl!(stbl_children, "ctts", IsomBox::CompositionOffset).ok();
 
-    let sample_count = stsz.sample_sizes.len();
+    let sample_count = stsz.len();
     if sample_count == 0 {
         return Err(Error::Isom("stsz declares no samples".to_owned()));
+    }
+    // Every sample occupies at least one byte of the file, so a count beyond
+    // the file length cannot describe real samples and would overflow the
+    // per-sample allocations below.
+    if sample_count > data.len() {
+        return Err(Error::Isom(format!(
+            "stsz declares {sample_count} samples, more than the file could hold"
+        )));
     }
     let deltas = expand_deltas(&stts.entries, sample_count)?;
     let per_chunk = expand_samples_per_chunk(&stsc.entries, chunk_offsets.len())?;
@@ -156,8 +164,11 @@ pub fn demux_h264_progressive_mp4(data: &[u8]) -> Result<DemuxedVideoTrack> {
                     "sample tables declare more samples than stsz provides".to_owned(),
                 ));
             }
-            let size = usize::try_from(stsz.sample_sizes[sample_index])
-                .map_err(|_| Error::Isom("sample size exceeds addressable memory".to_owned()))?;
+            let size = usize::try_from(
+                stsz.sample_size(sample_index)
+                    .ok_or_else(|| Error::Isom("sample index exceeds stsz".to_owned()))?,
+            )
+            .map_err(|_| Error::Isom("sample size exceeds addressable memory".to_owned()))?;
             let start = usize::try_from(offset).map_err(|_| {
                 Error::Isom("chunk offset exceeds addressable memory".to_owned())
             })?;
@@ -187,13 +198,18 @@ pub fn demux_h264_progressive_mp4(data: &[u8]) -> Result<DemuxedVideoTrack> {
             )?);
             samples.push(DemuxedSample {
                 annexb,
-                timestamp_us: dts * 1_000_000 / u64::from(timescale),
-                composition_offset_us: composition_offsets[sample_index] * 1_000_000
-                    / i64::from(timescale),
+                timestamp_us: scaled_us(dts, timescale),
+                composition_offset_us: scaled_us_signed(
+                    composition_offsets[sample_index],
+                    timescale,
+                ),
                 keyframe,
             });
             dts += u64::from(deltas[sample_index]);
-            offset += u64::from(stsz.sample_sizes[sample_index]);
+            offset += u64::from(
+                stsz.sample_size(sample_index)
+                    .ok_or_else(|| Error::Isom("sample index exceeds stsz".to_owned()))?,
+            );
             sample_index += 1;
         }
     }
@@ -207,7 +223,7 @@ pub fn demux_h264_progressive_mp4(data: &[u8]) -> Result<DemuxedVideoTrack> {
     if duration == 0 {
         return Err(Error::Isom("media duration from sample deltas is zero".to_owned()));
     }
-    let duration_us = duration * 1_000_000 / u64::from(timescale);
+    let duration_us = scaled_us(duration, timescale);
     let fps = ((u128::from(u64::try_from(sample_count).unwrap_or(0)) * 1_000_000
         + u128::from(duration_us) / 2)
         / u128::from(duration_us)) as u32;
@@ -321,21 +337,34 @@ fn track_stbl(trak: &IsomBox) -> Result<&IsomBox> {
         .ok_or_else(|| Error::Isom("video track has no stbl".to_owned()))
 }
 
+/// Microsecond conversion that cannot overflow on hostile timestamps.
+fn scaled_us(value: u64, timescale: u32) -> u64 {
+    u64::try_from(u128::from(value) * 1_000_000 / u128::from(timescale)).unwrap_or(u64::MAX)
+}
+
+fn scaled_us_signed(value: i64, timescale: u32) -> i64 {
+    i64::try_from(i128::from(value) * 1_000_000 / i128::from(timescale))
+        .unwrap_or(if value < 0 { i64::MIN } else { i64::MAX })
+}
+
 fn expand_deltas(entries: &[TimeToSampleEntry], sample_count: usize) -> Result<Vec<u32>> {
+    // Validate the total before any allocation: a hostile entry could
+    // otherwise drive an unbounded expansion loop.
+    let total = entries
+        .iter()
+        .try_fold(0usize, |sum, entry| sum.checked_add(entry.count as usize))
+        .ok_or_else(|| Error::Isom("stts sample count overflow".to_owned()))?;
+    if total != sample_count {
+        return Err(Error::Isom(format!(
+            "stts provides {total} deltas for {sample_count} samples"
+        )));
+    }
     let mut deltas = Vec::with_capacity(sample_count);
     for entry in entries {
         if entry.count == 0 {
             return Err(Error::Isom("stts entry declares zero samples".to_owned()));
         }
-        for _ in 0..entry.count {
-            deltas.push(entry.delta);
-        }
-    }
-    if deltas.len() != sample_count {
-        return Err(Error::Isom(format!(
-            "stts provides {} deltas for {sample_count} samples",
-            deltas.len()
-        )));
+        deltas.extend(std::iter::repeat_n(entry.delta, entry.count as usize));
     }
     Ok(deltas)
 }

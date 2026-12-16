@@ -63,15 +63,15 @@ impl NvdecLibrary {
     pub fn load() -> Result<Self> {
         let cuda = CudaDriver::load()?;
 
-        #[cfg(target_os = "windows")]
-        let lib_name = "nvcuvid64.dll";
         // Desktop driver branches install `libnvidia-decode.so.1`; data-center
-        // branches install the same ABI as `libnvcuvid.so.1`.
+        // branches install the same ABI as `libnvcuvid.so.1`. The Windows decode
+        // DLL carries no `64` suffix, unlike `nvEncodeAPI64.dll`.
         #[cfg(not(target_os = "windows"))]
         let lib = unsafe { Library::new("libnvidia-decode.so.1") }
             .or_else(|_| unsafe { Library::new("libnvcuvid.so.1") });
         #[cfg(target_os = "windows")]
-        let lib = unsafe { Library::new(lib_name) };
+        let lib = unsafe { Library::new("nvcuvid.dll") }
+            .or_else(|_| unsafe { Library::new("nvcuvid64.dll") });
         let lib = lib.map_err(|e| {
             Error::NvdecUnavailable(format!(
                 "failed to load libnvidia-decode.so.1 / libnvcuvid.so.1 (ensure an NVDEC-capable GPU and, in containers, NVIDIA 'video' capability): {e}"
@@ -108,9 +108,13 @@ impl NvdecLibrary {
     /// fail with CUDA_ERROR_INVALID_VALUE on some driver branches; callers
     /// invoke this once at library load. Remove when the first call succeeds
     /// (criterion: decode works without the warm-up).
-    pub fn warm_up(&self, context: *mut c_void) -> crate::Result<()> {
+    ///
+    /// # Safety
+    ///
+    /// `context` must be a valid CUDA context handle.
+    pub unsafe fn warm_up(&self, context: *mut c_void) -> crate::Result<()> {
         let _guard = unsafe { self.cuda.push_context(context)? };
-        unsafe { self.cuda.warm_up_copy2d() }.map_err(|rc| {
+        self.cuda.warm_up_copy2d().map_err(|rc| {
             crate::Error::NvdecUnavailable(format!("warm-up 2D copy failed: CUresult {rc}"))
         })
     }
@@ -206,7 +210,7 @@ impl<'a> DecoderSession<'a> {
         context: *mut c_void,
         clock_rate_hz: u32,
     ) -> Result<Self> {
-        let mut state = Box::new(SessionState {
+        let state = Box::new(SessionState {
             library,
             context,
             width: 0,
@@ -217,6 +221,7 @@ impl<'a> DecoderSession<'a> {
             display_queue: VecDeque::new(),
             failure: None,
         });
+        let state_ptr = Box::into_raw(state);
         let mut params = CUVIDPARSERPARAMS {
             codec_type: CUDA_VIDEO_CODEC_H264,
             ul_max_num_decode_surfaces: 20,
@@ -224,7 +229,9 @@ impl<'a> DecoderSession<'a> {
             ul_error_threshold: 0,
             ul_max_display_delay: 2,
             u_reserved1: [0; 5],
-            p_user_data: state.as_mut() as *mut SessionState as *mut c_void,
+            // One derivation of the allocation address: the callbacks receive
+            // exactly the pointer this struct is created from.
+            p_user_data: state_ptr as *mut c_void,
             pfn_sequence_callback: Some(sequence_callback),
             pfn_decode_picture: Some(decode_callback),
             pfn_display_picture: Some(display_callback),
@@ -241,7 +248,7 @@ impl<'a> DecoderSession<'a> {
         Ok(Self {
             library,
             parser,
-            state: Box::into_raw(state),
+            state: state_ptr,
         })
     }
 
@@ -315,7 +322,10 @@ impl<'a> DecoderSession<'a> {
             )));
         }
         let width_bytes = width as usize;
-        let chroma_rows = height as usize / 2;
+        // NV12 chroma is ceil(H/2) rows; the decode surface is
+        // macroblock-aligned, so the extra row of an odd display height is
+        // always resident. (hyperflare rejects odd dimensions outright.)
+        let chroma_rows = (height as usize).div_ceil(2);
         let mut nv12 = vec![0u8; width_bytes * (height as usize + chroma_rows)];
         let copied = unsafe {
             self.library.cuda.memcpy_2d_d2h_sync(
@@ -365,11 +375,14 @@ impl<'a> DecoderSession<'a> {
     }
 
     fn parse_packet(&mut self, packet: &mut CUVIDSOURCEDATAPACKET) -> Result<()> {
-        let state = unsafe { &mut *self.state };
-        let _guard = unsafe { self.library.cuda.push_context(state.context)? };
+        // Deref the state through a raw pointer and drop the borrow before the
+        // parser call: the parser callbacks take their own `&mut` to the same
+        // session state, so holding the borrow across the call would alias.
+        let context = unsafe { (*self.state).context };
+        let _guard = unsafe { self.library.cuda.push_context(context)? };
         let rc = unsafe { (self.library.parse_data)(self.parser, packet) };
         if rc != CUDA_SUCCESS {
-            state.fail(format!("cuvidParseVideoData failed with CUresult {rc}"));
+            unsafe { (*self.state).fail(format!("cuvidParseVideoData failed with CUresult {rc}")) };
             return Err(Error::NvdecUnavailable(format!(
                 "cuvidParseVideoData failed with CUresult {rc}"
             )));
@@ -391,13 +404,16 @@ impl<'a> DecoderSession<'a> {
 impl Drop for DecoderSession<'_> {
     fn drop(&mut self) {
         let state = unsafe { &mut *self.state };
-        let _ = unsafe { self.library.cuda.push_context(state.context) };
+        // Hold the context current across the destroys: dropping the guard at
+        // the end of a statement would tear the parsers down contextless.
+        let guard = unsafe { self.library.cuda.push_context(state.context) };
         if !self.parser.is_null() {
             unsafe { (self.library.destroy_parser)(self.parser) };
         }
         if !state.decoder.is_null() {
             unsafe { (self.library.destroy_decoder)(state.decoder) };
         }
+        drop(guard);
         unsafe { drop(Box::from_raw(self.state)) };
     }
 }

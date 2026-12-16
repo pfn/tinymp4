@@ -147,6 +147,7 @@ pub struct CUVIDDISPLAYAREA_I16 {
     pub bottom: i16,
 }
 
+#[cfg(not(target_os = "windows"))]
 const_assert_layout!(CUVIDDECODECREATEINFO, 176);
 #[cfg(target_os = "windows")]
 const_assert_layout!(CUVIDDECODECREATEINFO, 112);

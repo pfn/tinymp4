@@ -1,4 +1,8 @@
+#[cfg_attr(not(any(feature = "nvenc", feature = "nvdec")), allow(dead_code))]
 mod annexb;
+// `cuda` drives the CUDA library through `libloading`, which only the
+// driver-using features depend on.
+#[cfg(any(feature = "nvenc", feature = "nvdec"))]
 mod cuda;
 pub mod error;
 pub mod flac;

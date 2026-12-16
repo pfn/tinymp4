@@ -277,7 +277,7 @@ fn build_video_trak(
             .map_err(|_| Error::Isom("video frame size exceeds u32".to_owned()))?;
         sample_sizes.push(sz);
     }
-    let stsz = IsomBox::SampleSize(SampleSizeBox { sample_sizes });
+    let stsz = IsomBox::SampleSize(SampleSizeBox::variable(sample_sizes));
 
     let chunk_box = if use_co64 {
         IsomBox::ChunkLargeOffset(ChunkLargeOffsetBox {
@@ -402,7 +402,7 @@ fn build_audio_trak(
             .map_err(|_| Error::Isom("audio frame size exceeds u32".to_owned()))?;
         sample_sizes.push(sz);
     }
-    let stsz = IsomBox::SampleSize(SampleSizeBox { sample_sizes });
+    let stsz = IsomBox::SampleSize(SampleSizeBox::variable(sample_sizes));
 
     let chunk_box = if use_co64 {
         IsomBox::ChunkLargeOffset(ChunkLargeOffsetBox {

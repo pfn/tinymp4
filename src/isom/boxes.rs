@@ -927,6 +927,13 @@ impl TimeToSampleBox {
         let mut c = Cursor::new(data);
         c.read_fullbox()?;
         let count = c.read_u32()? as usize;
+        // A hostile count must not force a huge allocation before the
+        // per-entry reads hit the payload end.
+        if count > c.remaining().len() / 8 {
+            return Err(Error::Isom(format!(
+                "stts entry count {count} exceeds the box payload"
+            )));
+        }
         let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
             entries.push(TimeToSampleEntry {
@@ -968,6 +975,13 @@ impl CompositionOffsetBox {
         let mut c = Cursor::new(data);
         let (version, _) = c.read_fullbox()?;
         let count = c.read_u32()? as usize;
+        // A hostile count must not force a huge allocation before the
+        // per-entry reads hit the payload end.
+        if count > c.remaining().len() / 4 {
+            return Err(Error::Isom(format!(
+                "ctts entry count {count} exceeds the box payload"
+            )));
+        }
         let mut offsets = Vec::with_capacity(count);
         match version {
             0 => {
@@ -1009,6 +1023,13 @@ impl SyncSampleBox {
         let mut c = Cursor::new(data);
         c.read_fullbox()?;
         let count = c.read_u32()? as usize;
+        // A hostile count must not force a huge allocation before the
+        // per-entry reads hit the payload end.
+        if count > c.remaining().len() / 4 {
+            return Err(Error::Isom(format!(
+                "stss entry count {count} exceeds the box payload"
+            )));
+        }
         let mut sample_numbers = Vec::with_capacity(count);
         for _ in 0..count {
             sample_numbers.push(c.read_u32()?);
@@ -1048,6 +1069,13 @@ impl SampleToChunkBox {
         let mut c = Cursor::new(data);
         c.read_fullbox()?;
         let count = c.read_u32()? as usize;
+        // A hostile count must not force a huge allocation before the
+        // per-entry reads hit the payload end.
+        if count > c.remaining().len() / 12 {
+            return Err(Error::Isom(format!(
+                "stsc entry count {count} exceeds the box payload"
+            )));
+        }
         let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
             entries.push(SampleToChunkEntry {
@@ -1062,20 +1090,68 @@ impl SampleToChunkBox {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SampleSizeBox {
-    pub sample_sizes: Vec<u32>,
+    sample_sizes: SampleSizes,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SampleSizes {
+    /// `count` entries all of `constant_size`. Never materialized: a hostile
+    /// `count` in a uniform `stsz` has no payload to bound it, so the sizes
+    /// are computed on demand.
+    Uniform { constant_size: u32, count: usize },
+    Variable(Vec<u32>),
 }
 
 impl SampleSizeBox {
+    /// A variable-size `stsz` with one size per sample.
+    pub fn variable(sample_sizes: Vec<u32>) -> Self {
+        Self { sample_sizes: SampleSizes::Variable(sample_sizes) }
+    }
+
+    /// Number of samples the box declares.
+    pub fn len(&self) -> usize {
+        match &self.sample_sizes {
+            SampleSizes::Uniform { count, .. } => *count,
+            SampleSizes::Variable(sizes) => sizes.len(),
+        }
+    }
+
+    /// Whether the box declares no samples.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Size of the sample at `index`, or `None` past the declared count.
+    pub fn sample_size(&self, index: usize) -> Option<u32> {
+        match &self.sample_sizes {
+            SampleSizes::Uniform { constant_size, count } => {
+                (index < *count).then_some(*constant_size)
+            }
+            SampleSizes::Variable(sizes) => sizes.get(index).copied(),
+        }
+    }
+
     pub fn payload_size(&self) -> u64 {
-        12 + (self.sample_sizes.len() as u64) * 4
+        match &self.sample_sizes {
+            SampleSizes::Uniform { .. } => 12,
+            SampleSizes::Variable(sizes) => 12 + (sizes.len() as u64) * 4,
+        }
     }
 
     pub fn write_payload(&self, out: &mut Vec<u8>) {
         write_fullbox_header(0, 0, out);
-        out.extend_from_slice(&0u32.to_be_bytes()); // Variable sample size.
-        out.extend_from_slice(&(self.sample_sizes.len() as u32).to_be_bytes());
-        for &sz in &self.sample_sizes {
-            out.extend_from_slice(&sz.to_be_bytes());
+        match &self.sample_sizes {
+            SampleSizes::Uniform { constant_size, count } => {
+                out.extend_from_slice(&constant_size.to_be_bytes());
+                out.extend_from_slice(&(*count as u32).to_be_bytes());
+            }
+            SampleSizes::Variable(sizes) => {
+                out.extend_from_slice(&0u32.to_be_bytes()); // Variable sample size.
+                out.extend_from_slice(&(sizes.len() as u32).to_be_bytes());
+                for &sz in sizes {
+                    out.extend_from_slice(&sz.to_be_bytes());
+                }
+            }
         }
     }
 
@@ -1085,13 +1161,20 @@ impl SampleSizeBox {
         let constant_size = c.read_u32()?;
         let count = c.read_u32()? as usize;
         let sample_sizes = if constant_size == 0 {
+            // A hostile count must not force a huge allocation before the
+            // per-entry reads hit the payload end.
+            if count > c.remaining().len() / 4 {
+                return Err(Error::Isom(format!(
+                    "stsz entry count {count} exceeds the box payload"
+                )));
+            }
             let mut sizes = Vec::with_capacity(count);
             for _ in 0..count {
                 sizes.push(c.read_u32()?);
             }
-            sizes
+            SampleSizes::Variable(sizes)
         } else {
-            vec![constant_size; count]
+            SampleSizes::Uniform { constant_size, count }
         };
         Ok(Self { sample_sizes })
     }
@@ -1119,6 +1202,13 @@ impl ChunkOffsetBox {
         let mut c = Cursor::new(data);
         c.read_fullbox()?;
         let count = c.read_u32()? as usize;
+        // A hostile count must not force a huge allocation before the
+        // per-entry reads hit the payload end.
+        if count > c.remaining().len() / 4 {
+            return Err(Error::Isom(format!(
+                "stco entry count {count} exceeds the box payload"
+            )));
+        }
         let mut offsets = Vec::with_capacity(count);
         for _ in 0..count {
             offsets.push(c.read_u32()?);
@@ -1149,6 +1239,13 @@ impl ChunkLargeOffsetBox {
         let mut c = Cursor::new(data);
         c.read_fullbox()?;
         let count = c.read_u32()? as usize;
+        // A hostile count must not force a huge allocation before the
+        // per-entry reads hit the payload end.
+        if count > c.remaining().len() / 8 {
+            return Err(Error::Isom(format!(
+                "co64 entry count {count} exceeds the box payload"
+            )));
+        }
         let mut offsets = Vec::with_capacity(count);
         for _ in 0..count {
             offsets.push(c.read_u64()?);
@@ -1286,7 +1383,7 @@ mod tests {
             }],
         }));
         roundtrip(IsomBox::SampleSize(SampleSizeBox {
-            sample_sizes: vec![1024, 512, 256],
+            sample_sizes: SampleSizeBox::variable(vec![1024, 512, 256]).sample_sizes,
         }));
         roundtrip(IsomBox::ChunkOffset(ChunkOffsetBox {
             offsets: vec![512],

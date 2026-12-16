@@ -18,7 +18,10 @@ fn cuda_device_count() -> c_int {
     let name = "nvcuda.dll";
     #[cfg(not(target_os = "windows"))]
     let name = "libcuda.so.1";
-    let lib = unsafe { Library::new(name) }.expect("load libcuda");
+    let Ok(lib) = (unsafe { Library::new(name) }) else {
+        eprintln!("libcuda unavailable; skipping");
+        return 0;
+    };
     unsafe {
         let cu_init = *lib
             .get::<unsafe extern "system" fn(c_uint) -> c_int>(b"cuInit\0")

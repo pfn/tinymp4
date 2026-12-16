@@ -168,11 +168,24 @@ impl CudaDriver {
     /// decode works without the warm-up).
     pub(crate) fn warm_up_copy2d(&self) -> std::result::Result<(), c_int> {
         unsafe {
-            let (src, _) = self.alloc_pitch(64, 64)?;
-            let (dst, _) = self.alloc_pitch(64, 64)?;
-            let result = self.memcpy_2d_d2d_async(src, 64, dst, 64, 64, 64, std::ptr::null_mut());
+            let (src, src_pitch) = self.alloc_pitch(64, 64)?;
+            let result = match self.alloc_pitch(64, 64) {
+                Ok((dst, dst_pitch)) => {
+                    let copied = self.memcpy_2d_d2d_async(
+                        src,
+                        src_pitch,
+                        dst,
+                        dst_pitch,
+                        64,
+                        64,
+                        std::ptr::null_mut(),
+                    );
+                    let _ = self.free(dst);
+                    copied
+                }
+                Err(error) => Err(error),
+            };
             let _ = self.free(src);
-            let _ = self.free(dst);
             result
         }
     }
