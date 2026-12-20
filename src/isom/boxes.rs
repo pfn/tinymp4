@@ -798,7 +798,9 @@ impl ColorInfoBox {
     pub fn read_payload(data: &[u8]) -> Result<Self> {
         let mut c = Cursor::new(data);
         let kind = c.read_fourcc()?;
-        if &kind != b"nclx" {
+        // ISO 14496-12: 'nclx' carries the full-range flag; 'nclc' omits it
+        // (range comes from the video component, i.e. limited).
+        if &kind != b"nclx" && &kind != b"nclc" {
             return Err(Error::Isom(format!(
                 "unsupported colr type '{}'",
                 String::from_utf8_lossy(&kind)
@@ -807,7 +809,7 @@ impl ColorInfoBox {
         let primaries = c.read_u16()?;
         let transfer = c.read_u16()?;
         let matrix = c.read_u16()?;
-        let full_range = (c.read_u8()? & 0x80) != 0;
+        let full_range = &kind == b"nclx" && (c.read_u8()? & 0x80) != 0;
         Ok(Self {
             primaries,
             transfer,
@@ -1281,6 +1283,29 @@ mod tests {
         let (parsed, rest) = IsomBox::read_one(&bytes).unwrap();
         assert!(rest.is_empty());
         assert_eq!(parsed, b);
+    }
+
+
+    #[test]
+    fn parses_nclc_color_boxes_without_the_range_flag() {
+        // 'nclc' payload: primaries, transfer, matrix — no full-range byte.
+        let payload = [[0u8, 1], [0, 1], [0, 1]].concat();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&(8 + 4 + payload.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(b"colr");
+        bytes.extend_from_slice(b"nclc");
+        bytes.extend_from_slice(&payload);
+        let (parsed, rest) = IsomBox::read_one(&bytes).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(
+            parsed,
+            IsomBox::ColorInfo(ColorInfoBox {
+                primaries: 1,
+                transfer: 1,
+                matrix: 1,
+                full_range: false,
+            })
+        );
     }
 
     #[test]
