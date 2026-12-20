@@ -140,18 +140,8 @@ pub fn demux_h264_progressive_mp4(data: &[u8]) -> Result<DemuxedVideoTrack> {
     }
     let deltas = expand_deltas(&stts.entries, sample_count)?;
     let per_chunk = expand_samples_per_chunk(&stsc.entries, chunk_offsets.len())?;
-    let composition_offsets = match composition {
-        Some(ctts) => {
-            if ctts.offsets.len() != sample_count {
-                return Err(Error::Isom(format!(
-                    "ctts has {} offsets for {sample_count} samples",
-                    ctts.offsets.len()
-                )));
-            }
-            ctts.offsets.clone()
-        }
-        None => vec![0; sample_count],
-    };
+    let composition_offsets =
+        composition_offsets_for(composition.map(|ctts| &ctts.offsets), sample_count);
 
     let mut samples = Vec::with_capacity(sample_count);
     let mut dts = 0u64;
@@ -337,6 +327,24 @@ fn track_stbl(trak: &IsomBox) -> Result<&IsomBox> {
         .ok_or_else(|| Error::Isom("video track has no stbl".to_owned()))
 }
 
+
+/// Composition offsets for `sample_count` samples. Real-world muxers
+/// sometimes emit one fewer ctts entry than samples (the last sample omitted)
+/// or extra trailing entries; ffmpeg treats a shortfall as composition offset
+/// 0 for the remaining samples and ignores extras. A missing ctts box means
+/// every sample has offset 0.
+fn composition_offsets_for(ctts: Option<&Vec<i64>>, sample_count: usize) -> Vec<i64> {
+    match ctts {
+        Some(offsets) if offsets.len() >= sample_count => offsets[..sample_count].to_vec(),
+        Some(offsets) => {
+            let mut offsets = offsets.clone();
+            offsets.resize(sample_count, 0);
+            offsets
+        }
+        None => vec![0; sample_count],
+    }
+}
+
 /// Microsecond conversion that cannot overflow on hostile timestamps.
 fn scaled_us(value: u64, timescale: u32) -> u64 {
     u64::try_from(u128::from(value) * 1_000_000 / u128::from(timescale)).unwrap_or(u64::MAX)
@@ -452,6 +460,24 @@ mod tests {
             assert_eq!(sample.timestamp_us, expected_us);
         }
         assert_eq!(track.duration_us, 8 * 1_000_000 / 2);
+    }
+
+
+    #[test]
+    fn tolerates_short_and_extra_composition_offset_tables() {
+        // One entry fewer than samples: the tail defaults to offset 0
+        // (the real-world muxer quirk behind "ctts has 360 offsets for
+        // 361 samples").
+        let short = composition_offsets_for(Some(&vec![5i64, -3, 9]), 5);
+        assert_eq!(short, vec![5, -3, 9, 0, 0]);
+        // Extra trailing entries are ignored.
+        let extra = composition_offsets_for(Some(&vec![5i64, -3, 9, 1, 1, 1]), 3);
+        assert_eq!(extra, vec![5, -3, 9]);
+        // Exact length passes through unchanged.
+        let exact = composition_offsets_for(Some(&vec![5i64, -3]), 2);
+        assert_eq!(exact, vec![5, -3]);
+        // Absent ctts: everything at offset 0.
+        assert_eq!(composition_offsets_for(None, 3), vec![0, 0, 0]);
     }
 
     #[test]
