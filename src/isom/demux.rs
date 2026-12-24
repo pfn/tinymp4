@@ -84,8 +84,22 @@ pub fn demux_h264_progressive_mp4(data: &[u8]) -> Result<DemuxedVideoTrack> {
         .find_map(|entry| match entry {
             IsomBox::VisualSampleEntry(visual) => Some(visual),
             _ => None,
-        })
-        .ok_or_else(|| Error::Isom("stsd has no visual sample entry".to_owned()))?;
+        });
+    let Some(entry) = entry else {
+        let found = stsd
+            .entries
+            .iter()
+            .map(|entry| {
+                let fourcc = entry.fourcc();
+                std::str::from_utf8(&fourcc).unwrap_or("????").to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(Error::Isom(format!(
+            "stsd has no H.264 (avc1) visual sample entry (found sample entry: {found}); \
+             the demuxer supports H.264 video only"
+        )));
+    };
     let width = u32::from(entry.width);
     let height = u32::from(entry.height);
     if width == 0 || height == 0 {
